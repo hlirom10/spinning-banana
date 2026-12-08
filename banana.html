@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Банан</title>
+<meta name="claude:search" content="Реалистичный 3D-банан крутится по центру страницы на жёлтом фоне. Его можно вращать мышью или пальцем. Spinning banana, 3D banana.">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: radial-gradient(circle at 50% 42%, #fffdf0, #f5e29a); }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  .fallback { height: 100%; display: grid; place-items: center; font-size: 40vmin; }
+</style>
+</head>
+<body>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+try {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.domElement.setAttribute('aria-label', 'Крутящийся банан');
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+
+  // Плавный профиль: [позиция вдоль банана, значение]
+  function profile(points, t) {
+    const slope = i => {
+      if (i <= 0 || i >= points.length - 1) return 0;
+      const [x0, y0] = points[i - 1], [x1, y1] = points[i], [x2, y2] = points[i + 1];
+      const d0 = (y1 - y0) / (x1 - x0), d1 = (y2 - y1) / (x2 - x1);
+      return d0 * d1 <= 0 ? 0 : 2 * d0 * d1 / (d0 + d1);
+    };
+    for (let i = 1; i < points.length; i++) {
+      if (t <= points[i][0]) {
+        const [a, va] = points[i - 1], [b, vb] = points[i];
+        const h = b - a, k = (t - a) / h, k2 = k * k, k3 = k2 * k;
+        return (2*k3 - 3*k2 + 1) * va + (k3 - 2*k2 + k) * h * slope(i - 1)
+             + (3*k2 - 2*k3) * vb + (k3 - k2) * h * slope(i);
+      }
+    }
+    return points[points.length - 1][1];
+  }
+  const radius = [[0,.125],[.03,.11],[.11,.12],[.19,.27],[.29,.39],[.48,.44],[.68,.41],[.82,.32],[.91,.20],[.965,.085],[.985,.07],[1,.045]];
+
+  const SEG = 220, AROUND = 100, R = 2.3, ARC = 1.02;
+  const pos = [], uv = [], idx = [];
+  function point(t, th, scale) {
+    const phi = -ARC + 2 * ARC * t;
+    // пять скруглённых граней, как у настоящего банана
+    const k = Math.PI / 5;
+    const a = ((th % (2 * k)) + 2 * k) % (2 * k) - k;
+    const facet = 1 + (Math.cos(k) / Math.cos(a * .82) - .9) * .75;
+    const sharp = profile([[0,0],[.1,.1],[.24,1],[.85,1],[.96,0],[1,0]], t);
+    const r = profile(radius, t) * (1 + (facet - 1) * sharp) * scale;
+    return [
+      R * Math.sin(phi) - Math.sin(phi) * r * Math.cos(th),
+      R * (1 - Math.cos(phi)) - .55 + Math.cos(phi) * r * Math.cos(th),
+      r * Math.sin(th)
+    ];
+  }
+  for (let i = 0; i <= SEG; i++)
+    for (let j = 0; j <= AROUND; j++) {
+      pos.push(...point(i / SEG, j / AROUND * Math.PI * 2, 1));
+      uv.push(i / SEG, j / AROUND);
+    }
+  for (let i = 0; i < SEG; i++)
+    for (let j = 0; j < AROUND; j++) {
+      const a = i * (AROUND + 1) + j, b = a + 1, c = a + AROUND + 1, d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
+  // торцы
+  for (const end of [0, 1]) {
+    const center = pos.length / 3, phi = end ? ARC : -ARC;
+    pos.push(R * Math.sin(phi), R * (1 - Math.cos(phi)) - .55, 0);
+    uv.push(end, .5);
+    for (let j = 0; j <= AROUND; j++) {
+      pos.push(...point(end, j / AROUND * Math.PI * 2, 1));
+      uv.push(end, j / AROUND);
+    }
+    for (let j = 0; j < AROUND; j++) {
+      const a = center + 1 + j;
+      end ? idx.push(center, a, a + 1) : idx.push(center, a + 1, a);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  // убрать шов на нормалях
+  const n = geo.attributes.normal;
+  for (let i = 0; i <= SEG; i++) {
+    const a = i * (AROUND + 1), b = a + AROUND;
+    const v = new THREE.Vector3(n.getX(a) + n.getX(b), n.getY(a) + n.getY(b), n.getZ(a) + n.getZ(b)).normalize();
+    n.setXYZ(a, v.x, v.y, v.z);
+    n.setXYZ(b, v.x, v.y, v.z);
+  }
+
+  // Кожура рисуется на canvas
+  const W = 2048, H = 1024;
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const skin = document.createElement('canvas');
+  skin.width = W; skin.height = H;
+  const g = skin.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, W, 0);
+  [[0,'#4a3a18'],[.025,'#6d6a22'],[.1,'#a9ad2e'],[.2,'#e6c82a'],[.35,'#f7d02c'],[.7,'#f5c924'],[.88,'#e8b81f'],[.945,'#b98a1c'],[.968,'#4b3214'],[1,'#1f1408']]
+    .forEach(s => grad.addColorStop(...s));
+  g.fillStyle = grad;
+  g.fillRect(0, 0, W, H);
+
+  function blot(x, y, r, color, stretch = 1) {
+    g.save();
+    g.translate(x, y);
+    g.scale(stretch, 1);
+    const f = g.createRadialGradient(0, 0, 0, 0, 0, r);
+    f.addColorStop(0, `rgba(${color})`);
+    f.addColorStop(1, `rgba(${color.replace(/[^,]+$/, '0')})`);
+    g.fillStyle = f;
+    g.fillRect(-r, -r, 2 * r, 2 * r);
+    g.restore();
+  }
+  for (let i = 0; i < 260; i++) // неровный цвет
+    blot(W * (.15 + rnd() * .78), rnd() * H, 20 + rnd() * 60, rnd() < .5 ? '255,232,90,.22' : '205,145,10,.16', 2.5);
+  for (let e = 0; e <= 5; e++) { // рёбра
+    const y = e / 5 * H;
+    for (let x = W * .13; x < W * .94; x += 6)
+      blot(x, y + (rnd() - .5) * 5, 5 + rnd() * 5, '125,90,10,.13', 3);
+  }
+  for (let i = 0; i < 2600; i++) // мелкие точки
+    blot(W * (.12 + rnd() * .84), rnd() * H, 1 + rnd() * 2.2, '105,62,12,.55');
+  for (let i = 0; i < 70; i++) // пятна спелости
+    blot(W * (.2 + rnd() * .74), rnd() * H, 3 + rnd() * 9, '88,48,8,.7', .8 + rnd() * 2);
+  for (let i = 0; i < 900; i++) // волокна хвостика и кончика
+    blot(rnd() < .75 ? W * rnd() * .1 : W * (.955 + rnd() * .045), rnd() * H, 2 + rnd() * 3, '45,30,8,.45', 6);
+
+  const map = new THREE.CanvasTexture(skin);
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+  const banana = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    map, bumpMap: map, bumpScale: .008, roughness: .5, metalness: 0
+  }));
+  const spin = new THREE.Group(), tilt = new THREE.Group();
+  banana.rotation.z = .35;
+  spin.add(banana);
+  tilt.add(spin);
+  tilt.rotation.x = .2;
+  scene.add(tilt);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x9a7a30, .65));
+  const sun = new THREE.DirectionalLight(0xfff4dd, .85);
+  sun.position.set(3, 4, 5);
+  scene.add(sun);
+  const rim = new THREE.DirectionalLight(0xffffff, .3);
+  rim.position.set(-4, 1, -3);
+  scene.add(rim);
+
+  function resize() {
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.position.z = 7.2 / Math.min(1, camera.aspect);
+    camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  let drag = null;
+  const el = renderer.domElement;
+  el.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; el.setPointerCapture(e.pointerId); });
+  el.addEventListener('pointermove', e => {
+    if (!drag) return;
+    spin.rotation.y += (e.clientX - drag[0]) * .01;
+    tilt.rotation.x = Math.max(-1.3, Math.min(1.3, tilt.rotation.x + (e.clientY - drag[1]) * .01));
+    drag = [e.clientX, e.clientY];
+  });
+  el.addEventListener('pointerup', () => drag = null);
+  el.addEventListener('pointercancel', () => drag = null);
+
+  const clock = new THREE.Clock();
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), .1);
+    if (!drag) spin.rotation.y += dt * .9;
+    renderer.render(scene, camera);
+  });
+} catch (err) {
+  console.error(err);
+  document.body.innerHTML = '<div class="fallback">🍌</div>';
+}
+</script>
+</body>
+</html>
